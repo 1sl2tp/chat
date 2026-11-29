@@ -29,6 +29,8 @@ end $test$;
 
 \ir ../../supabase/functions/v21-bank-bill-event/deferred-reread-manual-account-candidate.sql
 -- Only the isolated fixture DB is mutated here; production allowlist stays empty.
+-- Roll back test data before subsequent benchmark fixtures.
+begin;
 delete from v0_private.bill_focused_reread;
 delete from v0_private.bill_focus_pilot_receipt;
 update public.chat_bank_bill_receipts set status='amount_read',ledger_id=null,
@@ -64,3 +66,5 @@ begin
  update v0_private.bill_focus_control set mode='off';
  raise notice 'Scoped account reread: off/default denial, role, exact raw and image hash, expiry, deleted asset, account only, no duplicate, unchanged receipt passed';
 end $test$;
+
+rollback;
