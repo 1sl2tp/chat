@@ -202,7 +202,7 @@ begin
     'media',v_media
   );
 end;
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION v21_private.media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean) FROM PUBLIC,anon,authenticated;
 
@@ -372,5 +372,5 @@ begin
     v_assets
   );
 end;
-$function$
+$function$;
 
