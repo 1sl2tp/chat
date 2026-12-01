@@ -7,6 +7,32 @@ select fixture_assert((select count(*)=1 from taphoa_debt_ledger),'replay no ext
 select fixture_assert((select raw_read->>'transfer_time_printed_vn' is null and raw_read->>'sender_name' is null and raw_read->>'receiving_bank' is null and raw_read#>>'{manual_datetime_correction,reason}'='bank_noclock_current_01' and status='received' from chat_bank_bill_receipts),'OCR missing fields preserved and bank evidence stored separately');
 select fixture_assert(not has_function_privilege('fixture_client','public.chat_bank_app_collect(uuid,bigint)','EXECUTE'),'client cannot execute writer');
 select fixture_assert(has_function_privilege('service_role','public.chat_bank_app_collect(uuid,bigint)','EXECUTE'),'service_role can execute writer');
+-- BANK-RECONCILE-ROOT-01: use existing isolated fixture row only.
+-- Boundary 120 seconds is inclusive; the existing negative test checks 121.
+select fixture_reset();
+update chat_bank_bill_receipts set sent_at=(select transfer_at+interval '120 seconds' from taphoa_agribank_notifications);
+update v21_messages set created_at=(select sent_at from chat_bank_bill_receipts);
+select fixture_assert((fixture_call()->>'status')='received','exact 120 seconds accepted');
+select fixture_assert((select count(*)=1 from taphoa_debt_ledger),'120 seconds: single ledger');
+-- Model delayed delivery by shifting existing fixture timestamps, not inserting
+-- any new notice. Clock is relative to the original bank transaction.
+select fixture_reset();
+do $$
+declare t timestamptz; shift interval;
+begin
+ select transfer_at into t from taphoa_agribank_notifications;
+ shift:=least(interval '30 minutes', t-(date_trunc('day',t at time zone 'Asia/Ho_Chi_Minh') at time zone 'Asia/Ho_Chi_Minh'));
+ if shift<interval '1 minute' then return; end if;
+ update taphoa_agribank_notifications set
+   transfer_at=transfer_at-shift,
+   body=replace(body,to_char(t at time zone 'Asia/Ho_Chi_Minh','HH24:MI DD/MM/YYYY'),to_char((t-shift) at time zone 'Asia/Ho_Chi_Minh','HH24:MI DD/MM/YYYY'));
+ update chat_bank_bill_receipts set sent_at=sent_at-shift;
+ update v21_messages set created_at=created_at-shift;
+end $$;
+select fixture_assert((select n.received_at>r.sent_at from taphoa_agribank_notifications n cross join chat_bank_bill_receipts r),'bank delivery is after bill receipt');
+select fixture_assert((fixture_call()->>'status')='received','late delivery retains original bank time');
+select fixture_assert((fixture_call()->>'replayed')='true','late delivery replay safe');
+select fixture_assert((select count(*)=1 from taphoa_debt_ledger),'late delivery: single ledger');
 -- Negative cases call actual same writer, not a boolean-only model.
 do $$
 declare c text; outcome jsonb; original jsonb; baseline bigint;
