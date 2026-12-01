@@ -15,12 +15,30 @@ public final class UploadJobService extends JobService {
   b.putString("package_name",pkg);b.putString("title",title);b.putString("body",body);
   b.putLong("posted_at_ms",millis);
   int id=50000+Math.floorMod((pkg+"\n"+title+"\n"+body+"\n"+millis).hashCode(),900000000);
-  JobInfo job=new JobInfo.Builder(id,new ComponentName(ctx,UploadJobService.class))
+  JobScheduler scheduler=(JobScheduler)ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+  // Reconnect may see an already queued event. Do not replace its retry job
+  // (and never overwrite a distinct payload on a 32-bit hash collision).
+  if(scheduler==null)return;
+  ComponentName service=new ComponentName(ctx,UploadJobService.class);
+  int probe=0;
+  for(;probe<32;probe++,id++){
+   JobInfo pending=scheduler.getPendingJob(id);
+   if(pending==null)break;
+   PersistableBundle old=pending.getExtras();
+   if(service.equals(pending.getService())&&pkg.equals(old.getString("package_name"))
+     &&title.equals(old.getString("title"))&&body.equals(old.getString("body"))
+     &&millis==old.getLong("posted_at_ms"))return;
+  }
+  if(probe==32){
+   ctx.getSharedPreferences("config",MODE_PRIVATE).edit()
+    .putString("last_upload_error","queue_collision_limit").apply();return;
+  }
+  JobInfo job=new JobInfo.Builder(id,service)
    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
    .setBackoffCriteria(30000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
    .setExtras(b).build();
   try{
-   int result=((JobScheduler)ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE)).schedule(job);
+   int result=scheduler.schedule(job);
    ctx.getSharedPreferences("config",MODE_PRIVATE).edit()
     .putLong("last_enqueue_at",System.currentTimeMillis())
     .putString("last_upload_error",result==JobScheduler.RESULT_SUCCESS?"":"schedule_failed")
