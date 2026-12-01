@@ -1,5 +1,6 @@
 // E6 trusted host. One server RPC, no client proof or second writer.
 import { PNG } from "npm:pngjs@7.0.0";
+import { Buffer } from "node:buffer";
 import jpeg from "npm:jpeg-js@0.4.4";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA=/^[0-9a-f]{64}$/;
@@ -51,7 +52,7 @@ export async function verifyImage(bytes,meta){
  const [w,h]=meta.mime==="image/png"?pngStructure(bytes):jpegStructure(bytes);
  if(w!==meta.width||h!==meta.height)bad();
  try{
-  const image=meta.mime==="image/png"?PNG.sync.read(bytes,{checkCRC:true}):jpeg.decode(bytes,{useTArray:true,tolerantDecoding:false,maxResolutionInMP:4,maxMemoryUsageInMB:96});
+  const image=meta.mime==="image/png"?PNG.sync.read(Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength),{checkCRC:true}):jpeg.decode(bytes,{useTArray:true,tolerantDecoding:false,maxResolutionInMP:4,maxMemoryUsageInMB:96});
   if(image.width!==w||image.height!==h||image.data.length!==4*w*h)bad();
  }catch{bad();}
 }
