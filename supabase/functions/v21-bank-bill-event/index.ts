@@ -193,6 +193,8 @@ Deno.serve(async req=>{
  }
  const asset=String(body.asset_id||"").toLowerCase();
  const recheckBankCredit=body.recheck_bank_credit===true;
+ const storedOnly=body.stored_only===true;
+ const expectedNotice=body.notification_id;
  if(!HEX.test(asset))return response({error:"asset_id_invalid"},400);
  const {data:job,error:jobError}=await db.from("chat_bank_bill_receipts").select("id,status,reason,scanned_at,customer_account_id,sent_at,attempt_count").eq("media_asset_id",asset).maybeSingle();
  if(jobError||!job)return response({error:"not_queued"},404);
@@ -206,15 +208,44 @@ Deno.serve(async req=>{
    return response({ok:true,existing:true,status:job.status,
      reason:"bank368_legacy_bill_untouched",ai_called:false,
      ledger_written:false,customer_notified:false},202);
+ // BANK-RECONCILE-ROOT-01: strict cron wake, not a scan request.
+ if(storedOnly){
+  const noClock=job.status==="review"&&job.reason==="bill_printed_time_missing";
+  if(!recheckBankCredit||!Number.isSafeInteger(expectedNotice)||
+     !(noClock||job.status==="amount_read"))
+   return response({ok:true,status:job.status,ai_called:false,ledger_written:false},202);
+  const {data:r,error:readError}=await db.from("chat_bank_bill_receipts")
+   .select("status,reason,ledger_id,amount_vnd,transfer_at_vn,sent_at,raw_read")
+   .eq("id",job.id).maybeSingle();
+  const {data:n,error:noticeError}=await db.from("taphoa_agribank_notifications")
+   .select("id,amount_vnd,transfer_at,package_name,status,is_own_transfer,bank_credit_account")
+   .eq("id",expectedNotice).maybeSingle();
+  const bankMs=Date.parse(n?.transfer_at||"");
+  const sentMs=Date.parse(r?.sent_at||"");
+  const vnDay=ms=>Number.isFinite(ms)?new Date(ms+7*3600000).toISOString().slice(0,10):"";
+  const today=vnDay(Date.now());
+  const imageMs=Date.parse(String(r?.transfer_at_vn||"").replace(" ","T")+"+07:00");
+  if(readError||noticeError||!r||!n||r.status!==job.status||r.reason!==job.reason||
+     r.ledger_id!==null||n.package_name!=="com.vnpay.Agribank3g"||
+     n.status!=="credit_candidate"||n.is_own_transfer!==false||
+     n.bank_credit_account!=="2901181999999"||n.amount_vnd!==r.amount_vnd||
+     vnDay(bankMs)!==today||vnDay(sentMs)!==today||bankMs>Date.now()||sentMs>Date.now()||
+     (noClock?!(r.transfer_at_vn===null&&r.raw_read?.transfer_date_vn===today&&
+        sentMs>=bankMs&&sentMs-bankMs<=120000):
+        !(vnDay(imageMs)===today&&Math.abs(imageMs-bankMs)<=60000)))
+   return response({ok:true,status:job.status,reason:"stored_recheck_evidence_unavailable",ai_called:false,ledger_written:false},202);
+ }
  // BANK-364: only re-evaluate already saved OCR when the official bank
  // event arrives. No new image download or inferred printed OCR clock.
  if(recheckBankCredit&&job.status==="review"&&job.reason==="bill_printed_time_missing"){
-  const recovery=await recoverStoredNoClockBankCredit(db,asset);
+  const recovery=await recoverStoredNoClockBankCredit(db,asset,storedOnly?expectedNotice:null);
   if(recovery?.handled){
    if(recovery.posted)await acknowledgePostedCollection(recovery.posted);
    const {posted,...safe}=recovery;
    return response({ok:true,...safe},recovery.status==="received"?200:202);
   }
+  // Cron retries must not emit a new customer prompt or call Gemini.
+  if(storedOnly)return response({ok:true,status:"review",ai_called:false,ledger_written:false},202);
   // A bank-side wake can leave previously verified OCR in review.
   await sendMissingClockCustomerReconciliation(db,asset);
  }
@@ -492,7 +523,8 @@ Deno.serve(async req=>{
          const match=hasReference
            ?previewBillReferenceMatch(candidate,app.data,others.data)
            :previewBillAppMatch(candidate,app.data,others.data);
-         if(match?.status==="candidate_unique"&&Number.isSafeInteger(match.notification_id)){
+         if(match?.status==="candidate_unique"&&Number.isSafeInteger(match.notification_id)&&
+            (!storedOnly||match.notification_id===expectedNotice)){
            const {error:saveError}=await db.from("chat_bank_bill_receipts")
              .update({raw_read:{...r.raw_read,match_preview:match}})
              .eq("id",r.id).eq("status","amount_read");
@@ -513,6 +545,7 @@ Deno.serve(async req=>{
      }
    }
  }
+ if(storedOnly)return response({ok:true,status:job.status,ai_called:false,ledger_written:false},202);
  // BANK-185: bounded retry only for transient Gemini failures on today's
  // original customer image. This never bypasses the bank matching RPC.
  const transientError=isRetryableBillScanReason(job.reason);

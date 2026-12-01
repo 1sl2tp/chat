@@ -4,7 +4,7 @@
 import {planVerifiedNoClockRecovery} from "./bill-no-clock-recovery.mjs";
 import {previewBillAppMatch} from "./bill-app-preview.mjs";
 const vnClock=ms=>new Date(ms+7*3600000).toISOString().slice(0,19).replace("T"," ");
-export async function recoverStoredNoClockBankCredit(db,asset){
+export async function recoverStoredNoClockBankCredit(db,asset,expectedNotice=null){
  try{
   const {data:r,error}=await db.from("chat_bank_bill_receipts")
    .select("id,media_asset_id,customer_account_id,status,reason,ledger_id,amount_vnd,receiving_name,receiving_account,receiving_bank,sending_bank,transfer_reference,transfer_at_vn,sent_at,raw_read")
@@ -30,6 +30,15 @@ export async function recoverStoredNoClockBankCredit(db,asset){
   ]);
   if(notices.error||peers.error||notices.data?.length>=60||peers.data?.length>=60)
    return null;
+  // Strict cron mode: use original bank transaction time, never delivery time.
+  if(expectedNotice!==null){
+   const exact=(notices.data||[]).filter(n=>n.id===expectedNotice);
+   const minute=/^Agribank:\s*([01]\d|2[0-3]):([0-5]\d)\s+(\d{2})\/(\d{2})\/(20\d{2})\s+/i.exec(exact[0]?.body||"");
+   const bankMs=minute?Date.parse(minute[5]+"-"+minute[4]+"-"+minute[3]+"T"+minute[1]+":"+minute[2]+":00+07:00"):NaN;
+   const sent=Date.parse(r.sent_at||"");
+   if(exact.length!==1||!Number.isFinite(bankMs)||!Number.isFinite(sent)||
+      sent<bankMs||sent-bankMs>120000)return null;
+  }
   const plan=planVerifiedNoClockRecovery(r,peers.data||[],notices.data||[]);
   if(plan.status==="defer_to_canonical")
    return {handled:true,status:"review",reason:"stronger_existing_bill",
@@ -38,7 +47,7 @@ export async function recoverStoredNoClockBankCredit(db,asset){
    // Only the atomic writer decides the narrow fallback; no OCR update here.
    if((!r.receiving_bank||!r.raw_read?.sender_name)&&notices.data?.length===1){
     const id=notices.data[0].id;
-    if(Number.isSafeInteger(id)){
+    if(Number.isSafeInteger(id)&&(expectedNotice===null||id===expectedNotice)){
      const {data:posted,error:postError}=await db.rpc("chat_bank_app_collect",{p_asset_id:asset,p_notification_id:id});
      if(!postError&&posted?.ok===true&&posted?.status==="received")
       return {handled:true,status:"received",ai_called:false,ledger_written:true,ledger_id:posted.ledger_id,posted};
@@ -46,6 +55,7 @@ export async function recoverStoredNoClockBankCredit(db,asset){
    }
    return null;
   }
+  if(expectedNotice!==null&&plan.notification_id!==expectedNotice)return null;
   const minute=Date.parse(plan.bank_time_vn.replace(" ","T")+"+07:00");
   if(!Number.isFinite(minute))return null;
   const [others,manual,linked]=await Promise.all([
