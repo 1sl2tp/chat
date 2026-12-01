@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
    "Dịch vụ nhận thông báo: "+connected+"\n"+
    "Lần Agribank Plus phát thông báo mà APK thấy: "+time(p.getLong("last_bank_notification_seen_at",0))+"\n"+
    "Lần phát hiện có thể là tiền vào: "+time(p.getLong("last_credit_candidate_at",0))+"\n"+
+   "Lần phục hồi thông báo còn hiện: "+time(p.getLong("last_active_recovery_at",0))+" · "+p.getInt("last_active_recovery_examined",0)+" thông báo Agribank\n"+
    "Lần đưa vào hàng gửi: "+time(p.getLong("last_enqueue_at",0))+"\n"+
    "Lần thử gửi: "+time(p.getLong("last_attempt_at",0))+"\n"+
    "Lần máy chủ xác nhận HTTP thành công: "+time(p.getLong("last_sent_at",0))+"\n"+

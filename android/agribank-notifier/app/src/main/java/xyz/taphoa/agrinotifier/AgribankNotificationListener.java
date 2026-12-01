@@ -8,6 +8,10 @@ import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import java.text.Normalizer;
 import java.util.Locale;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.regex.Pattern;
 
 /**
@@ -63,6 +67,7 @@ public final class AgribankNotificationListener extends NotificationListenerServ
   getSharedPreferences("config",MODE_PRIVATE).edit()
    .putBoolean("listener_connected",true)
    .putLong("listener_connected_at",System.currentTimeMillis()).apply();
+  recoverActiveBankNotices();
  }
  @Override public void onListenerDisconnected(){
   getSharedPreferences("config",MODE_PRIVATE).edit()
@@ -71,6 +76,32 @@ public final class AgribankNotificationListener extends NotificationListenerServ
   // Request a bounded system-managed rebind; never bypass Android user consent.
   requestRebind(new ComponentName(this,AgribankNotificationListener.class));
   super.onListenerDisconnected();
+ }
+ // BANK-RECOVERY: replay only real, still-active, same VN-day Agribank
+ // notifications after Android reconnects. Never synthesize a bank event.
+ static boolean currentDay(long posted,long now){
+  if(posted<=0||posted>now)return false;
+  ZoneId vn=ZoneId.of("Asia/Ho_Chi_Minh");
+  return Instant.ofEpochMilli(posted).atZone(vn).toLocalDate()
+    .equals(Instant.ofEpochMilli(now).atZone(vn).toLocalDate());
+ }
+ private void recoverActiveBankNotices(){
+  long now=System.currentTimeMillis();int examined=0;
+  try{
+   StatusBarNotification[] active=getActiveNotifications();
+   if(active!=null){
+    StatusBarNotification[] bank=Arrays.stream(active)
+      .filter(n->n!=null&&PACKAGE.equals(n.getPackageName())&&currentDay(n.getPostTime(),now))
+      .sorted(Comparator.comparingLong(StatusBarNotification::getPostTime).reversed())
+      .limit(32).toArray(StatusBarNotification[]::new);
+    for(StatusBarNotification notice:bank){examined++;onNotificationPosted(notice);}
+   }
+   getSharedPreferences("config",MODE_PRIVATE).edit()
+    .putLong("last_active_recovery_at",now).putInt("last_active_recovery_examined",examined).apply();
+  }catch(RuntimeException e){
+   getSharedPreferences("config",MODE_PRIVATE).edit()
+    .putString("last_upload_error","active_recovery_unavailable").apply();
+  }
  }
  @Override public void onNotificationPosted(StatusBarNotification posted){
   if(posted==null||!PACKAGE.equals(posted.getPackageName()))return;
@@ -88,8 +119,10 @@ public final class AgribankNotificationListener extends NotificationListenerServ
   if(!token.matches("[a-f0-9]{48,128}")){
    getSharedPreferences("config",MODE_PRIVATE).edit()
     .putString("last_upload_error","missing_pairing_token").apply();
-   return;
+   // Preserve the authentic event in the existing durable queue; the worker
+   // waits for a valid device token rather than dropping it before pairing.
   }
-  UploadJobService.queue(this,PACKAGE,title,body,Math.max(1L,posted.getPostTime()));
+  if(posted.getPostTime()<=0)return;
+  UploadJobService.queue(this,PACKAGE,title,body,posted.getPostTime());
  }
 }

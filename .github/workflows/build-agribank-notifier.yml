@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
+      - name: Verify notification recovery contracts
+        run: node tests/test_bank304_android_agribank_listener_health_20261112.cjs
       - name: Use hosted Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
