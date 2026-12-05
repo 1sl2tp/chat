@@ -15,7 +15,7 @@ export async function exactProfile(api,id){
  if(typeof name!=='string'||!name.trim()||name.length>200||typeof avatar!=='string'||avatar.length>2048)throw Error('profile_invalid');
  return {id,name,avatar};
 }
-export function createPilotRelay({api,scope,readAccount,cloudOrigin,bridgeKey,fetcher=fetch,downloadAvatar=downloadZaloImage,clock=Date.now,onGap=()=>{}}){
+export function createPilotRelay({api,scope,readAccount,cloudOrigin,bridgeKey,fetcher=fetch,downloadAvatar=downloadZaloImage,clock=Date.now,onGap=()=>{},onDiagnostic=()=>{}}){
  if(scope?.threadType!=='user'||!digits.test(scope.threadId)||!ident.test(scope.providerAccount)||typeof readAccount!=='function')throw Error('pilot_config');
  const metrics=connectionMetrics({clock});
  const raw=transportClient({origin:cloudOrigin,audience:'ret-cloud-v2',keyId:'bridge',secret:bridgeKey,fetcher,clock});
@@ -46,10 +46,16 @@ export function createPilotRelay({api,scope,readAccount,cloudOrigin,bridgeKey,fe
   await pump.offer(media);return {queued:true};
  }
  async function publishProfile(){
-  if(!verified())throw Error('account_mismatch');
-  const p=await exactProfile(api,scope.threadId);if(!verified())throw Error('account_mismatch');
-  const img=await downloadAvatar(p.avatar);if(!verified())throw Error('account_mismatch');
-  const avatarRef=await uploadImage(call,img.bytes,img.mime,'in');return call(P+'profile',{...scope,displayName:p.name,avatarRef});
+  const report=code=>{try{onDiagnostic(code)}catch{}};
+  const safe=new Set(['account_mismatch','profile_contract','profile_not_verified','profile_invalid','media_origin_denied','media_invalid','media_not_ready','media_conflict','media_checksum','media_incomplete','storage_full','transport_timeout','response_auth_failed','scope_denied','remote_error','invalid_profile']);
+  let stage='account';
+  try{
+   if(!verified())throw Error('account_mismatch');
+   stage='provider';report('profile_provider_started');const p=await exactProfile(api,scope.threadId);if(!verified())throw Error('account_mismatch');
+   stage='avatar';report('profile_avatar_started');const img=await downloadAvatar(p.avatar);if(!verified())throw Error('account_mismatch');
+   stage='upload';report('profile_upload_started');const avatarRef=await uploadImage(call,img.bytes,img.mime,'in');
+   stage='commit';report('profile_commit_started');const r=await call(P+'profile',{...scope,displayName:p.name,avatarRef});report(r?.committed===true?'profile_committed':'profile_ack_unexpected');return r;
+  }catch(e){report('profile_failed stage='+stage+' reason='+(safe.has(e?.message)?e.message:'other'));throw e}
  }
  async function checkpoint(){return (await call(P+'checkpoint',scope)).checkpoint}
  async function completeWindow(from,through){const r=await call(P+'advance',{scope,from,through});if(r.checkpoint!==through)throw Error('checkpoint_conflict');gap=false;await report('connected')}

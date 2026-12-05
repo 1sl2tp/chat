@@ -3,12 +3,12 @@
 // enabled, before listener.start. No second Zalo client or outbound routes.
 import {createPilotRelay,createSharedIngress,createHistoryReader} from './ret-render-shared.mjs';
 import {downloadZaloImage} from './ret-v3-core.mjs';
-export function bindSharedPilot({enabled=false,api,scope,readAccount,normalize,legacyBind,legacyHistoryArmed=false,chat,download,cloudOrigin,bridgeKey,fetcher,historyWindow=null,historyDownload=download,onHistoryResult=()=>{},clock=Date.now,onGap=()=>{}}){
+export function bindSharedPilot({enabled=false,api,scope,readAccount,normalize,legacyBind,legacyHistoryArmed=false,chat,download,cloudOrigin,bridgeKey,fetcher,historyWindow=null,historyDownload=download,onHistoryResult=()=>{},clock=Date.now,onGap=()=>{},onDiagnostic=()=>{}}){
  if(!enabled)return {enabled:false,stop:legacyBind?.()||(()=>{})};
  const l=api?.listener;
  if(!l?.on||!l?.off||typeof l.listenerCount!=='function'||l.listenerCount('message')!==0||l.listenerCount('old_messages')!==0||legacyHistoryArmed)throw Error('exclusive_listener_required');
  if(String(readAccount())!==scope.providerAccount)throw Error('account_mismatch');
- const pilot=createPilotRelay({api,scope,readAccount,cloudOrigin,bridgeKey,fetcher,clock,onGap});
+ const pilot=createPilotRelay({api,scope,readAccount,cloudOrigin,bridgeKey,fetcher,clock,onGap,onDiagnostic});
  const shared=createSharedIngress({pilot,chat,download,normalize,api,downloadPilot:async({media})=>{const r=await downloadZaloImage(media.sourceUrl,{fetcher});return {data:r.bytes,mimeType:r.mime}},onError:onGap});
  const reader=createHistoryReader(l);let stopped=false,history=null,generation=0;
  async function recover(){
