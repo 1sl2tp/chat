@@ -9,11 +9,12 @@ import {createContactSync,syncApiContacts,syncApiGroups} from './contact-sync.mj
 import {syncIncomingFriendRequests} from './friend-requests-sync.mjs';
 import {createZaloFriendActionWorker} from './friend-action-worker.mjs';
 import {createZaloFriendAcceptanceMonitor} from './friend-acceptance-monitor.mjs';
-import {bindIncomingMessageListener} from './incoming-message.mjs';
+import {bindIncomingMessageListener,normalizeIncomingMessage} from './incoming-message.mjs';
+import {prepareRenderPilot,preflightRenderPilot} from './ret-render-runtime.mjs';
 import {createMessageGateway} from './message-gateway.mjs';
 import {downloadInboundMedia,buildOutboundMessage} from './media-transfer.mjs';
 import {createCoalescingRunner} from './bridge-core.mjs';
-import {armZaloHistoryRecovery} from './history-recovery.mjs';
+import {armZaloHistoryRecovery,downloadHistoricalMedia} from './history-recovery.mjs';
 
 const port=Math.max(1,Number(process.env.PORT)||8787);
 const qrPath=process.env.ZALO_QR_PATH||path.resolve(process.cwd(),'qr.png');
@@ -36,6 +37,7 @@ const messageGateway=supabaseUrl&&bridgeToken
 const state=createLoginState();
 let api=null;
 let unbindIncoming=()=>{};
+let readPilot=null;
 let bridgeStatsTimer=0;
 let friendSyncTimer=0;let friendSyncBusy=false;
 let friendActionTimer=0;
@@ -125,6 +127,40 @@ async function runOutboundPass(){
 
 const pollOutbound=createCoalescingRunner(runOutboundPass);
 
+async function legacyInbound(event,options={}){
+          if(!messageGateway)return;
+          try{
+            let bridged;
+            if(Array.isArray(event?.media)&&event.media.length){
+              // Ask canonical Chat ownership before downloading any Zalo binary.
+              // Unlinked Zalo traffic must not consume Render/Supabase media bandwidth.
+              const target=await messageGateway.mediaTarget(event);
+              if(!target?.needed){
+                bridgeStats.inboundIgnored+=1;
+                return;
+              }
+              if(options.history&&target.existing)return;
+              const binary=options.history?await options.downloadMedia({api,media:event.media[0],raw:options.raw}):await downloadInboundMedia({api,media:event.media[0]});
+              bridged=await messageGateway.ingestMedia(event,binary);
+            }else{
+              bridged=await messageGateway.ingestText(event);
+            }
+            if(event.eventKind==='missed_call')console.info('[callback-01] ingress',bridged?.messageId?'accepted':'not_stored');
+            if(bridged?.messageId)bridgeStats.inboundStored+=1;
+            else bridgeStats.inboundIgnored+=1;
+          }catch(error){
+            if(event.eventKind==='missed_call')console.warn('[callback-01] ingress failed');
+            console.warn('[zalo-bridge] inbound failed',String(error?.message||error));
+            if(options.history)throw error;
+          }
+
+}
+const sharedChat={normal:legacyInbound,target:event=>messageGateway?messageGateway.mediaTarget(event):null,media:async(event,binary)=>{
+  if(!messageGateway)return;
+  const bridged=await messageGateway.ingestMedia(event,binary);
+  if(bridged?.messageId)bridgeStats.inboundStored+=1;else bridgeStats.inboundIgnored+=1;
+}};
+
 const handler=createRequestHandler({
   state,
   qrPath,
@@ -150,48 +186,28 @@ server.listen(port,'0.0.0.0',()=>{
   console.log(`[zalo-login] persistent session ${sessionStore?'enabled':'disabled'}`);
   console.log(`[zalo-login] contacts sync ${contactSync?'enabled':'disabled'}`);
   console.log(`[zalo-login] message bridge ${messageGateway?'enabled':'disabled'}`);
-  void startZaloLogin({
+  void preflightRenderPilot(process.env).then(pilotReady=>startZaloLogin({
     ZaloClass:Zalo,state,qrPath,logger:console,sessionStore,
     beforeListenerStart:activeApi=>{
+      api=activeApi;
+      readPilot=pilotReady?prepareRenderPilot({env:process.env,api:activeApi,normalize:normalizeIncomingMessage,chat:sharedChat,download:downloadInboundMedia,historyDownload:args=>downloadHistoricalMedia({...args,download:downloadInboundMedia}),historySince:recoverySince,gateway:messageGateway}):null;
+      if(readPilot){unbindIncoming=()=>readPilot.stop();return;}
       if(recoverySince&&messageGateway){
         armZaloHistoryRecovery({
           api:activeApi,gateway:messageGateway,since:recoverySince,logger:console,
         });
       }
     },
-  })
+  }))
     .then(async result=>{
       api=result;
-      unbindIncoming=bindIncomingMessageListener({
+      if(!readPilot)unbindIncoming=bindIncomingMessageListener({
         api,
         logger:console,
-        onMessage:async event=>{
-          if(!messageGateway)return;
-          try{
-            let bridged;
-            if(Array.isArray(event?.media)&&event.media.length){
-              // Ask canonical Chat ownership before downloading any Zalo binary.
-              // Unlinked Zalo traffic must not consume Render/Supabase media bandwidth.
-              const target=await messageGateway.mediaTarget(event);
-              if(!target?.needed){
-                bridgeStats.inboundIgnored+=1;
-                return;
-              }
-              const binary=await downloadInboundMedia({api,media:event.media[0]});
-              bridged=await messageGateway.ingestMedia(event,binary);
-            }else{
-              bridged=await messageGateway.ingestText(event);
-            }
-            if(event.eventKind==='missed_call')console.info('[callback-01] ingress',bridged?.messageId?'accepted':'not_stored');
-            if(bridged?.messageId)bridgeStats.inboundStored+=1;
-            else bridgeStats.inboundIgnored+=1;
-          }catch(error){
-            if(event.eventKind==='missed_call')console.warn('[callback-01] ingress failed');
-            console.warn('[zalo-bridge] inbound failed',String(error?.message||error));
-          }
-        },
+        onMessage:legacyInbound,
       });
       console.log('[zalo-login] incoming message listener enabled');
+      if(readPilot)void readPilot.publishProfile().catch(()=>console.warn('[ret-pilot] profile unavailable'));
       if(!bridgeStatsTimer){
         bridgeStatsTimer=setInterval(flushBridgeStats,15*60_000);
         bridgeStatsTimer.unref?.();

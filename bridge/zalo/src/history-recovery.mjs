@@ -33,7 +33,7 @@ function requestPage(listener,threadType,lastId,timeoutMs){
   });
 }
 
-async function downloadHistoricalMedia({api,media,raw,download}){
+export async function downloadHistoricalMedia({api,media,raw,download}){
   let content=raw?.data?.content;
   if(typeof content==='string'&&content.trim().startsWith('{')){
     try{content=JSON.parse(content);}catch{content=null;}
