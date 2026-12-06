@@ -7,6 +7,7 @@ import {downloadInboundMedia} from './media-transfer.mjs';
 const ORIGIN='https://raven-compat.taphoa-4ab8161d.workers.dev',ID=/^[0-9]{1,32}$/,HEX=/^[a-f0-9]{64}$/;
 const MSG=/^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX=5*1024*1024;
+export function canonicalRavenMime(value){const mime=String(value||'').split(';')[0].trim().toLowerCase();return ({'image/jpg':'image/jpeg','image/pjpeg':'image/jpeg','image/x-png':'image/png','audio/m4a':'audio/mp4','audio/x-m4a':'audio/mp4','audio/x-wav':'audio/wav','application/x-pdf':'application/pdf','video/x-m4v':'video/mp4'})[mime]||mime;}
 const MIMES=new Map(Object.entries({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','application/pdf':'pdf','text/plain':'txt','text/csv':'csv','application/msword':'doc','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx','application/vnd.ms-excel':'xls','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'xlsx','application/vnd.ms-powerpoint':'ppt','application/vnd.openxmlformats-officedocument.presentationml.presentation':'pptx','video/mp4':'mp4','audio/mp4':'m4a','audio/mpeg':'mp3','audio/ogg':'ogg','audio/wav':'wav','audio/aac':'aac','audio/webm':'webm'}));
 export function readRavenRelayConfig(env){
  if(env.RAVEN_D1_TEXT_ENABLED!=='yes'||env.RET_RENDER_ENABLED==='yes')return null;
@@ -38,12 +39,12 @@ export function createRavenD1Relay({env,getApi,userType=0,groupType=1,logger=con
    // Check linked contact before downloading any bytes, even on duplicate media.
    const asset=media[0];if(!asset||!['image','audio','file'].includes(asset.kind))return false;
    const binary=await download({api:getApi(),media:asset,maxBytes:MAX,fetchImpl:boundedZaloFetch});
-   let mime=String(binary.mimeType||'').split(';')[0].toLowerCase();
+   let mime=canonicalRavenMime(binary.mimeType);
    if(mime==='application/octet-stream'){const ext=String(binary.filename||'').split('.').pop().toLowerCase();mime=[...MIMES].find(([k,v])=>v===ext)?.[0]||mime;}
-   if(!MIMES.has(mime)||!binary.data?.length||binary.data.length>MAX||!verified())throw Error('invalid_media');
+   if(!MIMES.has(mime)){diag('media_mime_unsupported');return false;}if(!binary.data?.length||binary.data.length>MAX||!verified())throw Error('invalid_media');
    const form=new FormData();form.set('meta',JSON.stringify(meta));form.set('file',new Blob([binary.data],{type:mime}),String(binary.filename||'media.'+MIMES.get(mime)));
    const r=await fetcher(ORIGIN+'/raven/bridge/media-ingest',{method:'POST',headers:{Authorization:'Bearer '+credential(c,'bridge'),'User-Agent':'Raven-Render-Bridge/1.0'},body:form,redirect:'error',signal:AbortSignal.timeout(30000)});
-   if(!r.ok)throw Error('media_ingest_denied');const x=await r.json();return x.committed===true||x.ignored===true;
+   if(!r.ok){diag('media_ingest_http_'+r.status);return false;}const x=await r.json();if(x.committed===true)diag('media_ingress_stored');return x.committed===true||x.ignored===true;
   }catch{diag(media.length?'media_ingress_unconfirmed':'ingress_unconfirmed');return false}finally{pending--}
  }
  async function claimedMedia(job){

@@ -33,9 +33,9 @@ test('media >64KB downloads exactly once per claim, passes private temp path to 
 });
 test('incoming media checks link before private download and sends multipart bytes only to Raven',async()=>{
  const data=Buffer.alloc(220000,1);let downloaded=0,uploads=0;
- const relay=createRavenD1Relay({env,getApi:()=>({getContext:()=>({uid:'123'})}),logger:{},download:async()=>{downloaded++;return{data,filename:'photo.jpg',mimeType:'image/jpeg'}},fetcher:async(url,init)=>{
+ const relay=createRavenD1Relay({env,getApi:()=>({getContext:()=>({uid:'123'})}),logger:{},download:async()=>{downloaded++;return{data,filename:'photo.jpg',mimeType:'image/jpg'}},fetcher:async(url,init)=>{
   const lane=url.split('/').at(-1);if(lane==='target')return Response.json({linked:JSON.parse(init.body).zaloId==='100'});
-  assert.equal(lane,'media-ingest');assert.equal(JSON.parse(init.body.get('meta')).zaloId,'100');assert.deepEqual(Buffer.from(await init.body.get('file').arrayBuffer()),data);uploads++;return Response.json({committed:true});
+  assert.equal(lane,'media-ingest');assert.equal(init.body.get('file').type,'image/jpeg');assert.equal(JSON.parse(init.body.get('meta')).zaloId,'100');assert.deepEqual(Buffer.from(await init.body.get('file').arrayBuffer()),data);uploads++;return Response.json({committed:true});
  }});
  const e={zaloId:'100',messageId:'in-media',text:'',eventAt:new Date().toISOString(),media:[{kind:'image',sourceUrl:'https://example.invalid/photo.jpg'}]};
  assert.equal(await relay.ingest({...e,zaloId:'999'},{threadId:'999',type:0}),false);assert.equal(downloaded,0);
