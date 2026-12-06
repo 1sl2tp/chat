@@ -207,7 +207,7 @@ server.listen(port,'0.0.0.0',()=>{
       if(!readPilot)unbindIncoming=bindIncomingMessageListener({
         api,
         logger:console,
-        onMessage:async(event,raw)=>{const legacy=legacyInbound(event);if(ravenRelay.enabled&&raw)void ravenRelay.ingest(event,raw).catch(()=>{});return legacy;},
+        onMessage:async(event,raw)=>{const legacy=legacyInbound(event);if(ravenRelay.enabled&&raw)void ravenRelay.ingest(event,raw).then(ok=>{if(ok)void ravenOutbound().catch(()=>{});}).catch(()=>{});return legacy;},
       });
       console.log('[zalo-login] incoming message listener enabled');
       if(!readPilot&&ravenRelay.enabled)void ravenRelay.ready().then(ok=>{if(ok)void ravenOutbound().catch(()=>{});});
