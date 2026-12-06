@@ -14,6 +14,7 @@ import {prepareRenderPilot,preflightRenderPilot} from './ret-render-runtime.mjs'
 import {createMessageGateway} from './message-gateway.mjs';
 import {downloadInboundMedia,buildOutboundMessage} from './media-transfer.mjs';
 import {createCoalescingRunner} from './bridge-core.mjs';
+import {createRavenD1Relay} from './raven-d1-relay.mjs';
 import {armZaloHistoryRecovery,downloadHistoricalMedia} from './history-recovery.mjs';
 
 const port=Math.max(1,Number(process.env.PORT)||8787);
@@ -36,6 +37,8 @@ const messageGateway=supabaseUrl&&bridgeToken
   :null;
 const state=createLoginState();
 let api=null;
+const ravenRelay=createRavenD1Relay({env:process.env,getApi:()=>api,userType:ThreadType.User,groupType:ThreadType.Group,logger:console});
+const ravenOutbound=createCoalescingRunner(()=>ravenRelay.drain());
 let unbindIncoming=()=>{};
 let readPilot=null;
 let bridgeStatsTimer=0;
@@ -173,7 +176,7 @@ const handler=createRequestHandler({
   },
 });
 const server=http.createServer((req,res)=>{
-  Promise.resolve(handler(req,res)).catch(error=>{
+  Promise.resolve(new URL(req.url||'/', 'http://localhost').pathname==='/raven/outbound-now'?ravenRelay.handleWake(req,res,ravenOutbound):handler(req,res)).catch(error=>{
     console.error('[zalo-login] http error',error);
     if(!res.headersSent){res.statusCode=500;res.setHeader('Content-Type','application/json; charset=utf-8');}
     res.end(JSON.stringify({ok:false,error:'internal_error'}));
@@ -204,9 +207,10 @@ server.listen(port,'0.0.0.0',()=>{
       if(!readPilot)unbindIncoming=bindIncomingMessageListener({
         api,
         logger:console,
-        onMessage:legacyInbound,
+        onMessage:async(event,raw)=>{const legacy=legacyInbound(event);if(ravenRelay.enabled&&raw)void ravenRelay.ingest(event,raw).catch(()=>{});return legacy;},
       });
       console.log('[zalo-login] incoming message listener enabled');
+      if(!readPilot&&ravenRelay.enabled)void ravenRelay.ready().then(ok=>{if(ok)void ravenOutbound().catch(()=>{});});
       if(readPilot)void readPilot.publishProfile().catch(()=>console.warn('[ret-pilot] profile unavailable'));
       if(!bridgeStatsTimer){
         bridgeStatsTimer=setInterval(flushBridgeStats,15*60_000);
@@ -272,6 +276,7 @@ server.listen(port,'0.0.0.0',()=>{
 
 const shutdown=()=>{
   flushBridgeStats();
+  ravenRelay.stop();
   if(bridgeStatsTimer){clearInterval(bridgeStatsTimer);bridgeStatsTimer=0;}
   if(friendSyncTimer){clearInterval(friendSyncTimer);friendSyncTimer=0;}
   if(friendActionTimer){clearInterval(friendActionTimer);friendActionTimer=0;}

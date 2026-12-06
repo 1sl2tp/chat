@@ -1,0 +1,19 @@
+name: Raven D1 text bridge isolated checks
+on:
+  push:
+    branches: [lab/raven-d1-text]
+    paths: ['bridge/zalo/**','.github/workflows/raven-d1-text-check.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check bridge/zalo/src/server.mjs && node --test bridge/zalo/test/raven-d1-relay.test.mjs bridge/zalo/test/incoming-message.test.mjs bridge/zalo/test/server-inbound-wiring.test.mjs bridge/zalo/test/event-driven-routing.test.mjs

@@ -220,7 +220,7 @@ export function bindIncomingMessageListener({api,onMessage,logger=console,userTh
     const trace=missedCallTrace(raw,event,{userThreadType,groupThreadType});
     if(trace)logger?.info?.('[callback-01] source',JSON.stringify(trace));
     if(!event)return;
-    try{await onMessage(event);}
+    try{await onMessage(event,raw);}
     catch(error){logger?.warn?.('[zalo-incoming] handler failed',String(error?.message||error));}
   };
   api.listener.on('message',handler);
