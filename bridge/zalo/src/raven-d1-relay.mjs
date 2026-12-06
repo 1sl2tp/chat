@@ -7,7 +7,7 @@ export function readRavenRelayConfig(env){
  try{const x=JSON.parse(env.RET_RENDER_CONFIG||'null');if(!x||typeof x.providerAccount!=='string'||!ID.test(x.providerAccount)||typeof x.bridgeKey!=='string'||!HEX.test(x.bridgeKey))return null;return {providerAccount:x.providerAccount,key:x.bridgeKey};}catch{return null;}
 }
 export const credential=(c,lane)=>createHmac('sha256',Buffer.from(c.key,'hex')).update('raven-compat-v1:'+lane).digest('hex');
-const equal=(a,b)=>typeof a==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const equal=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 export function createRavenD1Relay({env,getApi,userType=0,groupType=1,logger=console,fetcher=fetch,clock=Date.now}){
  const c=readRavenRelayConfig(env);let stopped=false,targets=null,pending=0;
  const diag=code=>{try{logger.info?.('[raven-d1] '+code)}catch{}};
@@ -22,7 +22,7 @@ export function createRavenD1Relay({env,getApi,userType=0,groupType=1,logger=con
  async function ingest(event,raw){
   if(!verified()||raw?.isSelf||![userType,groupType].includes(raw?.type)||event?.media?.length||!event?.text?.trim()||event.text.length>8000||typeof raw.threadId!=='string'||raw.threadId!==event.zaloId||!ID.test(event.zaloId)||typeof event.messageId!=='string'||!MSG.test(event.messageId))return false;
   const at=Date.parse(event.eventAt);if(!Number.isSafeInteger(at)||pending>=16){diag('ingress_not_queued');return false}
-  pending++;try{const x=await call('ingest',{zaloId:event.zaloId,threadType:raw.type===groupType?'group':'user',messageId:event.messageId,text:event.text,at});return x.committed===true||x.ignored===true}catch{diag('ingress_unconfirmed');return false}finally{pending--}
+  pending++;try{const target=await call('target',{zaloId:event.zaloId});if(target.linked!==true)return false;const x=await call('ingest',{zaloId:event.zaloId,threadType:raw.type===groupType?'group':'user',messageId:event.messageId,text:event.text,at});return x.committed===true||x.ignored===true}catch{diag('ingress_unconfirmed');return false}finally{pending--}
  }
  async function resolve(id){
   if(!verified())throw Error('account_mismatch');
