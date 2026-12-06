@@ -145,6 +145,7 @@ async function legacyInbound(event,options={}){
               }
               if(options.history&&target.existing)return;
               const binary=options.history?await options.downloadMedia({api,media:event.media[0],raw:options.raw}):await downloadInboundMedia({api,media:event.media[0]});
+              if(!options.history&&options.onLiveMedia)try{options.onLiveMedia(binary)}catch{}
               bridged=await messageGateway.ingestMedia(event,binary);
             }else{
               bridged=await messageGateway.ingestText(event);
@@ -208,7 +209,18 @@ server.listen(port,'0.0.0.0',()=>{
       if(!readPilot)unbindIncoming=bindIncomingMessageListener({
         api,
         logger:console,
-        onMessage:async(event,raw)=>{const legacy=legacyInbound(event);if(ravenRelay.enabled&&raw)void ravenRelay.ingest(event,raw).then(ok=>{if(ok)void ravenOutbound().catch(()=>{});}).catch(()=>{});return legacy;},
+        onMessage:async(event,raw)=>{
+          if(!ravenRelay.enabled||!raw)return legacyInbound(event);
+          const relay=binary=>{void ravenRelay.ingest(event,raw,{binary}).then(ok=>{if(ok)void ravenOutbound().catch(()=>{});}).catch(()=>{});};
+          if(!event?.media?.length){const legacy=legacyInbound(event);relay(null);return legacy;}
+          // Reuse exactly the bytes already downloaded by the working Chat
+          // bridge; keep Chat's own target, upload and error handling intact.
+          let forwarded=false;
+          const legacy=legacyInbound(event,{onLiveMedia:binary=>{forwarded=true;relay(binary);}});
+          // If the contact exists only in Raven, perform its own bounded download.
+          void legacy.then(()=>{if(!forwarded)relay(null);}).catch(()=>{if(!forwarded)relay(null);});
+          return legacy;
+        },
       });
       console.log('[zalo-login] incoming message listener enabled');
       if(!readPilot&&ravenRelay.enabled){

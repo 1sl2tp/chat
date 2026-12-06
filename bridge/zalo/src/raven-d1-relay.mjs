@@ -26,26 +26,29 @@ export function createRavenD1Relay({env,getApi,userType=0,groupType=1,logger=con
   if(!r.ok)throw Error('bridge_denied');return r.json();
  };
  async function ready(){try{const x=await call('ready');const ok=x.ok===true&&x.text===true;diag(ok?'ready':'not_ready');return ok}catch{diag('not_ready');return false}}
- async function ingest(event,raw){
+ async function ingest(event,raw,{binary:sharedBinary=null}={}){
   if(!verified()||raw?.isSelf||![userType,groupType].includes(raw?.type)||typeof raw.threadId!=='string'||raw.threadId!==event.zaloId||!ID.test(event.zaloId)||typeof event.messageId!=='string'||!MSG.test(event.messageId))return false;
   const text=String(event.text||''),media=Array.isArray(event.media)?event.media:[];
   if(text.length>8000||!text.trim()&&!media.length||media.length>1)return false;
   const at=Date.parse(event.eventAt);if(!Number.isSafeInteger(at)||pending>=8){diag('ingress_not_queued');return false}
-  pending++;
+  pending++;let phase='target';
   try{
    const target=await call('target',{zaloId:event.zaloId});if(target.linked!==true)return false;
    const meta={providerAccount:c.providerAccount,zaloId:event.zaloId,threadType:raw.type===groupType?'group':'user',messageId:event.messageId,text,at};
    if(!media.length){const x=await call('ingest',meta);return x.committed===true||x.ignored===true}
    // Check linked contact before downloading any bytes, even on duplicate media.
    const asset=media[0];if(!asset||!['image','audio','file'].includes(asset.kind))return false;
-   const binary=await download({api:getApi(),media:asset,maxBytes:MAX,fetchImpl:boundedZaloFetch});
+   phase='download';
+   const binary=sharedBinary??await download({api:getApi(),media:asset,maxBytes:MAX,fetchImpl:boundedZaloFetch});
+   phase='validate';
    let mime=canonicalRavenMime(binary.mimeType);
    if(mime==='application/octet-stream'){const ext=String(binary.filename||'').split('.').pop().toLowerCase();mime=[...MIMES].find(([k,v])=>v===ext)?.[0]||mime;}
    if(!MIMES.has(mime)){diag('media_mime_unsupported');return false;}if(!binary.data?.length||binary.data.length>MAX||!verified())throw Error('invalid_media');
+   phase='upload';
    const form=new FormData();form.set('meta',JSON.stringify(meta));form.set('file',new Blob([binary.data],{type:mime}),String(binary.filename||'media.'+MIMES.get(mime)));
    const r=await fetcher(ORIGIN+'/raven/bridge/media-ingest',{method:'POST',headers:{Authorization:'Bearer '+credential(c,'bridge'),'User-Agent':'Raven-Render-Bridge/1.0'},body:form,redirect:'error',signal:AbortSignal.timeout(30000)});
    if(!r.ok){diag('media_ingest_http_'+r.status);return false;}const x=await r.json();if(x.committed===true)diag('media_ingress_stored');return x.committed===true||x.ignored===true;
-  }catch{diag(media.length?'media_ingress_unconfirmed':'ingress_unconfirmed');return false}finally{pending--}
+  }catch{diag(media.length?'media_ingress_unconfirmed_'+phase:'ingress_unconfirmed');return false}finally{pending--}
  }
  async function claimedMedia(job){
   const f=job.media;

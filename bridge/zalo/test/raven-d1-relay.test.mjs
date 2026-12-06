@@ -51,3 +51,13 @@ test('local Raven recovery drains without a wake signal, waits for pass completi
  release();await second;assert.equal(scheduled.length,2);
  stop();assert.equal(canceled[0],scheduled[1]);await scheduled[1].fn();assert.equal(passes,2);
 });
+
+test('Raven reuses bytes already downloaded by Chat and never performs a second CDN request',async()=>{
+ const data=Buffer.alloc(213206,1);let downloaded=0,uploads=0;
+ const relay=createRavenD1Relay({env,getApi:()=>({getContext:()=>({uid:'123'})}),logger:{},download:async()=>{downloaded++;throw Error('unexpected download')},fetcher:async(url,init)=>{
+  const lane=url.split('/').at(-1);if(lane==='target')return Response.json({linked:true});
+  assert.equal(lane,'media-ingest');assert.equal(init.body.get('file').type,'image/jpeg');assert.deepEqual(Buffer.from(await init.body.get('file').arrayBuffer()),data);uploads++;return Response.json({committed:true});
+ }});
+ const e={zaloId:'100',messageId:'in-shared',text:'',eventAt:new Date().toISOString(),media:[{kind:'image',sourceUrl:'https://example.invalid/photo.jpg'}]};
+ assert.equal(await relay.ingest(e,{threadId:'100',type:0},{binary:{data,filename:'photo.jpg',mimeType:'image/jpg'}}),true);assert.equal(downloaded,0);assert.equal(uploads,1);
+});
