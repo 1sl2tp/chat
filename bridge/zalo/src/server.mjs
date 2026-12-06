@@ -14,7 +14,7 @@ import {prepareRenderPilot,preflightRenderPilot} from './ret-render-runtime.mjs'
 import {createMessageGateway} from './message-gateway.mjs';
 import {downloadInboundMedia,buildOutboundMessage} from './media-transfer.mjs';
 import {createCoalescingRunner} from './bridge-core.mjs';
-import {createRavenD1Relay} from './raven-d1-relay.mjs';
+import {createRavenD1Relay,startRavenQueueRecovery} from './raven-d1-relay.mjs';
 import {armZaloHistoryRecovery,downloadHistoricalMedia} from './history-recovery.mjs';
 
 const port=Math.max(1,Number(process.env.PORT)||8787);
@@ -39,6 +39,7 @@ const state=createLoginState();
 let api=null;
 const ravenRelay=createRavenD1Relay({env:process.env,getApi:()=>api,userType:ThreadType.User,groupType:ThreadType.Group,logger:console});
 const ravenOutbound=createCoalescingRunner(()=>ravenRelay.drain());
+let stopRavenRecovery=()=>{};
 let unbindIncoming=()=>{};
 let readPilot=null;
 let bridgeStatsTimer=0;
@@ -210,7 +211,11 @@ server.listen(port,'0.0.0.0',()=>{
         onMessage:async(event,raw)=>{const legacy=legacyInbound(event);if(ravenRelay.enabled&&raw)void ravenRelay.ingest(event,raw).then(ok=>{if(ok)void ravenOutbound().catch(()=>{});}).catch(()=>{});return legacy;},
       });
       console.log('[zalo-login] incoming message listener enabled');
-      if(!readPilot&&ravenRelay.enabled)void ravenRelay.ready().then(ok=>{if(ok)void ravenOutbound().catch(()=>{});});
+      if(!readPilot&&ravenRelay.enabled){
+        stopRavenRecovery();
+        stopRavenRecovery=startRavenQueueRecovery({run:ravenOutbound,logger:console});
+        void ravenRelay.ready();
+      }
       if(readPilot)void readPilot.publishProfile().catch(()=>console.warn('[ret-pilot] profile unavailable'));
       if(!bridgeStatsTimer){
         bridgeStatsTimer=setInterval(flushBridgeStats,15*60_000);
@@ -276,6 +281,7 @@ server.listen(port,'0.0.0.0',()=>{
 
 const shutdown=()=>{
   flushBridgeStats();
+  stopRavenRecovery();
   ravenRelay.stop();
   if(bridgeStatsTimer){clearInterval(bridgeStatsTimer);bridgeStatsTimer=0;}
   if(friendSyncTimer){clearInterval(friendSyncTimer);friendSyncTimer=0;}

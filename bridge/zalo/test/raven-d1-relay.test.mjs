@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,access} from 'node:fs/promises';
-import {createRavenD1Relay,credential,readRavenRelayConfig} from '../src/raven-d1-relay.mjs';
+import {startRavenQueueRecovery,createRavenD1Relay,credential,readRavenRelayConfig} from '../src/raven-d1-relay.mjs';
 const cfg={providerAccount:'123',bridgeKey:'a'.repeat(64)},env={RET_RENDER_CONFIG:JSON.stringify(cfg),RAVEN_D1_TEXT_ENABLED:'yes',RET_RENDER_ENABLED:'no'};
 test('existing credentials, exact live directory routing, text ingestion and one claim per send',async()=>{
  const sent=[],calls=[];let jobs=[{id:'rv-out-'+'a'.repeat(43),claim:'b'.repeat(64),zaloId:'100',text:'user'},{id:'rv-out-'+'c'.repeat(43),claim:'d'.repeat(64),zaloId:'200',text:'group'},{id:'rv-out-'+'e'.repeat(43),claim:'f'.repeat(64),zaloId:'300',text:'unknown'}];
@@ -40,4 +40,14 @@ test('incoming media checks link before private download and sends multipart byt
  const e={zaloId:'100',messageId:'in-media',text:'',eventAt:new Date().toISOString(),media:[{kind:'image',sourceUrl:'https://example.invalid/photo.jpg'}]};
  assert.equal(await relay.ingest({...e,zaloId:'999'},{threadId:'999',type:0}),false);assert.equal(downloaded,0);
  assert.equal(await relay.ingest(e,{threadId:'100',type:0}),true);assert.equal(downloaded,1);assert.equal(uploads,1);
+});
+
+test('local Raven recovery drains without a wake signal, waits for pass completion, and stops cleanly',async()=>{
+ let passes=0,release,scheduled=[],canceled=[];
+ const stop=startRavenQueueRecovery({run:()=>{passes++;return new Promise(resolve=>{release=resolve})},logger:{},schedule:(fn,ms)=>{const handle={fn,ms,unref(){}};scheduled.push(handle);return handle},cancel:h=>canceled.push(h)});
+ assert.equal(passes,1);assert.equal(scheduled.length,0);
+ release();await new Promise(setImmediate);assert.equal(scheduled.length,1);assert.equal(scheduled[0].ms,10000);
+ const second=scheduled[0].fn();assert.equal(passes,2);assert.equal(scheduled.length,1);
+ release();await second;assert.equal(scheduled.length,2);
+ stop();assert.equal(canceled[0],scheduled[1]);await scheduled[1].fn();assert.equal(passes,2);
 });

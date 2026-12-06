@@ -119,3 +119,19 @@ async function boundedZaloFetch(url,options={}){
  }
  throw Error('media_redirect_limit');
 }
+
+// Recovery is local to the already-running Render process, not an external
+// keep-alive. Atomic D1 claims remain the sole authority to send. No timer
+// is allowed to overlap a previous pass or replay an uncertain delivery.
+export function startRavenQueueRecovery({run,logger=console,intervalMs=10000,schedule=setTimeout,cancel=clearTimeout}={}){
+ if(typeof run!=='function')throw Error('invalid_recovery_runner');
+ let stopped=false,timer=null;
+ const tick=async()=>{
+  if(stopped)return;
+  try{await run();}catch{try{logger.warn?.('[raven-d1] recovery_pass_failed');}catch{}}
+  finally{if(!stopped){timer=schedule(tick,Math.max(10000,intervalMs));timer?.unref?.();}}
+ };
+ void tick();
+ try{logger.info?.('[raven-d1] queue_recovery_enabled interval_ms='+Math.max(10000,intervalMs));}catch{}
+ return ()=>{stopped=true;if(timer!==null)cancel(timer);};
+}
